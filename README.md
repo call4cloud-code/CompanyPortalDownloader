@@ -1,280 +1,104 @@
-# Company Portal Downloader
+# Company Portal Downloader 7.0.0
 
-A standalone PowerShell script to download, install or update Microsoft Company Portal directly from Microsoft. It can be used with a graphical interface or from the command line.
+One PowerShell file runs the Windows interface and the command line. It queries Microsoft Store Retail for product `9WZDNCRFJ3PZ`. The app version and delivery link are resolved at runtime.
 
-The script queries Microsoft Store and Windows Update metadata to find available Company Portal versions, resolves fresh Microsoft CDN download URLs and verifies the downloaded packages. No WinGet installation or external PowerShell modules are required for downloading.
-
-## Features
-
-* Graphical interface and unattended download mode
-* Download the latest observed Company Portal version or a specific available version
-* Scan Retail, Release Preview and Insider Store channels
-* Support for x64, x86 and ARM64 packages
-* Automatically discover dependencies from the application and framework manifests
-* Fast file transfers using .NET HttpClient or Windows curl.exe
-* Verify file hashes, package identities, versions and publishers
-* Reuse previously downloaded and verified files
-* Install or update Company Portal without uninstalling the existing app
-* Prevent downgrades and skip deployment when the same or a newer version is installed
-
-## Requirements
-
-* Windows with Windows PowerShell 5.1 or PowerShell 7
-* Internet access to Microsoft Store, Windows Update and Microsoft delivery endpoints
-* Windows Appx module for installation and updates
-* An STA PowerShell session for the graphical interface
-* `curl.exe` available on the device when using the optional Curl download method
-
-Installation must run in the context of the Windows user who needs Company Portal. The script does not install for all users or provision Company Portal for future users. Do not use SYSTEM for installation or updates.
-
-## Getting started
-
-Save `CompanyPortalDownloader_v5.ps1` to a local folder and open PowerShell in that folder.
-
-### Open the graphical interface
+## Open the window
 
 ```powershell
-.\CompanyPortalDownloader_v5.ps1
+.\CompanyPortalDownloader.ps1
 ```
 
-To open the interface with a predefined download folder:
+You can also open the window with a destination already selected.
 
 ```powershell
-.\CompanyPortalDownloader_v5.ps1 -UI -DownloadFolder 'C:\Temp\CompanyPortal'
+.\CompanyPortalDownloader.ps1 -UI -DownloadFolder C:\Temp\CompanyPortal
 ```
 
-If the interface cannot open because the session is not running in STA mode, start it using:
+Use Windows PowerShell 5.1 or PowerShell 7 on Windows. The desktop interface requires an STA thread. If the current host uses MTA, launch `powershell.exe -STA -File .\CompanyPortalDownloader.ps1 -UI`.
+
+The first scan runs automatically. It does not install or download a package. The default action is **Download only** with **Include dependencies** enabled. The destination defaults to CompanyPortalDownloads on the desktop, or under the user profile when there is no desktop.
+
+1. Compare the installed version, the highest version seen, the two FE3 results, SFS and the catalog.
+2. Keep **Latest** in the version box and click **Download latest**. The script runs a new scan and verifies the newest package it can identify. To get a particular version, enter it in the version box or highlight the exact offer and click **Download selected**.
+3. Use **Open folder** for the saved package. When enabled, verified frameworks go in the Dependencies subfolder.
+4. Use **Check folder** to check existing files without downloading. **Export scan** writes a JSON report without temporary delivery links. **Copy fresh URL** copies a temporary Microsoft address for the selected offer. Downloads performed separately need their own verification.
+
+An exact selection is checked against a new scan. If the selected offer has changed, rescan and choose a current offer. The script never substitutes an older build when the latest download fails.
+
+## Use the command line
+
+Pass an action switch for unattended use. Supplying a download folder without `-UI` also starts an unattended download. The command line saves just the app unless dependencies or installation are requested.
 
 ```powershell
-powershell.exe -STA -File .\CompanyPortalDownloader_v5.ps1
+# Download the latest offered app and its dependencies
+.\CompanyPortalDownloader.ps1 -Download -DownloadFolder C:\Temp\CompanyPortal -IncludeDependencies -Verbose
+
+# Show what each Store request returned
+$scan = .\CompanyPortalDownloader.ps1 -ListVersions
+$scan.Diagnostics | Format-Table Source, Query, OSVersion, Versions, Status -AutoSize
+$scan.Offers | Format-Table Version, Provider, Query, Architecture, Recommended -AutoSize
+
+# Check an existing download without transferring any packages
+.\CompanyPortalDownloader.ps1 -CheckOnly -DownloadFolder C:\Temp\CompanyPortal -IncludeDependencies
+
+# Require this exact version if the Store still offers it
+.\CompanyPortalDownloader.ps1 -Download -Version 11.2.2115.0 -DownloadFolder C:\Temp\CompanyPortal
 ```
 
-Select the architecture, Store channel and destination folder, then click **Reliable Scan**. The interface displays available packages and the installed Company Portal version, if it can be detected.
+A successful download returns the file path, version, SHA256, provider, transfer method and dependency paths. A matching existing package can return `Current` after verification. A check that finds a missing file reports `UpdateAvailable`. Check `DependencyStatus` for the framework result.
 
-You can select a version, download the latest package, include dependencies, choose the download method, install or update the app, copy a fresh download URL or export the package mapping.
+## Install or update
 
-For production devices, select **Retail** before installing.
-
-### Download the latest Company Portal package
+Select **Install or update** or **Update existing app only** in the window, then click the corresponding action and confirm. For unattended deployment, use one of the following commands in the intended user's Windows session.
 
 ```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal'
+.\CompanyPortalDownloader.ps1 -Install -DownloadFolder C:\Temp\CompanyPortal
+.\CompanyPortalDownloader.ps1 -Update -DownloadFolder C:\Temp\CompanyPortal
 ```
 
-This downloads the highest version observed across the selected Store channels. By default, download mode uses all channels, including Insider channels, and the x64 architecture.
+Both modes download and verify the app and its dependencies first. Only missing or outdated frameworks are passed to Add-AppxPackage. Installation requires the native Windows architecture. Update leaves an absent app uninstalled. Both modes preserve an equal or newer installed version. They do not provision for other users or run as SYSTEM. Use `-ForceClose` only if Company Portal may be closed during deployment.
 
-To download only the latest Retail version:
+## Scan and transfer options
 
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -Channel Retail
-```
-
-### Download Company Portal including dependencies
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -Channel Retail -IncludeDependencies
-```
-
-The script reads the `AppxManifest.xml` files inside the application package and identifies the required frameworks, their minimum versions, publishers and architectures. It also checks for dependencies required by those frameworks.
-
-Dependency names and versions are not hardcoded. Only matching packages found in the selected Microsoft Store metadata are considered. If a required dependency cannot be resolved and verified, the download operation fails rather than silently returning an incomplete set.
-
-The dependencies are stored in a separate `Dependencies` subfolder. An example folder structure is shown below. The actual filenames, versions and required frameworks depend on the package returned by Microsoft.
-
-```text
-C:\Temp\CompanyPortal\
-    Microsoft.CompanyPortal_<version>_<architecture>.appxbundle
-    Dependencies\
-        <framework>_<version>_<architecture>_<digest>.appx
-        <framework>_<version>_<architecture>_<digest>.appx
-```
-
-### Install or update Company Portal
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -Install
-```
-
-The `-Install` switch automatically enables dependency resolution. There is no need to specify `-IncludeDependencies` separately.
-
-The script installs Company Portal if it is missing, updates it if an older version is installed, and skips deployment if the installed version is equal to or newer than the downloaded version.
-
-Unattended installation defaults to the Retail channel and the native Windows architecture.
-
-### Update an existing installation only
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -Update
-```
-
-The `-Update` switch does not install Company Portal if the app is not already registered for the current user. Package downloads can still take place before the installed version is checked.
-
-Without a specified download folder, the script normally uses `CompanyPortalDownloads` on the user's desktop.
-
-### Allow Company Portal to close during installation
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -Update -ForceClose
-```
-
-This allows Windows to close the target application if required during deployment. It does not uninstall the app or force a downgrade.
-
-## How dependencies are installed
-
-Windows supports passing dependency packages directly to `Add-AppxPackage` through its `DependencyPath` parameter. This parameter accepts an array of package file paths, not a folder path.
-
-The script handles this automatically:
-
-1. Download or reuse a verified Company Portal package.
-2. Read the manifests and resolve the required frameworks, including nested dependencies.
-3. Download or reuse verified framework packages in the `Dependencies` folder.
-4. Check whether Company Portal needs to be installed or updated.
-5. Check whether the required frameworks are already installed for the current user.
-6. Pass the file paths of missing or outdated frameworks to `Add-AppxPackage`.
-7. Verify that the expected Company Portal version is registered after deployment.
-
-The resulting Windows deployment command is equivalent to:
-
-```powershell
-Add-AppxPackage -Path $CompanyPortalPackage -DependencyPath $DependencyFiles
-```
-
-If all required dependencies are already installed, the script uses:
-
-```powershell
-Add-AppxPackage -Path $CompanyPortalPackage
-```
-
-`$CompanyPortalPackage` and `$DependencyFiles` are illustrative variables representing the verified package paths selected by the script.
-
-The current version resolves and downloads dependencies before checking the installed frameworks. Existing verified files can be reused, but the script does not yet skip the initial dependency download based on installed frameworks alone.
-
-Company Portal is never explicitly uninstalled by the script. Windows enforces package signing and applicable deployment policies.
-
-## Download performance
-
-The package download uses streaming .NET HttpClient by default instead of `Invoke-WebRequest -OutFile`. It writes directly to disk and reports download progress, transferred size and speed.
-
-You can also use the native Windows curl.exe executable:
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -IncludeDependencies -DownloadMethod Curl
-```
-
-To download and install or update Company Portal using curl:
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -Install -DownloadMethod Curl -ForceClose
-```
-
-Both methods use the same URL resolution, retry and package validation logic. HttpClient is preferred in environments that rely on the Windows or .NET proxy configuration, since curl uses its own proxy settings.
-
-The download method only changes package transfers. The Store metadata scan is still performed separately and sequentially. Actual transfer speed depends on the network, proxy and Microsoft CDN.
-
-## Additional examples
-
-### Check whether the latest package is already downloaded
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -CheckOnly -DownloadFolder 'C:\Temp\CompanyPortal' -Channel Retail
-```
-
-Add `-IncludeDependencies` to check the required dependency files as well. This mode checks local package files, not the installed Company Portal version.
-
-### Download for ARM64
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -Architecture arm64 -Channel Retail -IncludeDependencies
-```
-
-### Download using a different Store market
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -Market US -Channel Retail
-```
-
-### Download a specific version
-
-```powershell
-.\CompanyPortalDownloader_v5.ps1 -DownloadFolder 'C:\Temp\CompanyPortal' -Version '11.2.2044.0'
-```
-
-The version above is an example, not a claim about the current latest version. The requested version must be present in the selected scan results.
-
-## Parameters
-
-| Parameter | Description |
+| Option | Effect |
 | --- | --- |
-| `-UI` | Open the graphical interface. |
-| `-Download` | Download without opening the interface, even when no folder is specified. |
-| `-DownloadFolder` | Destination folder. Defaults to `Desktop\CompanyPortalDownloads`, with a profile or current directory fallback. Aliases: `Destination`, `OutputFolder`. |
-| `-IncludeDependencies` | Download and verify the required framework packages. Automatically enabled for installation and updates. |
-| `-Install` | Install or update Company Portal for the current user. Alias: `InstallOrUpdate`. |
-| `-Update` | Only update an existing Company Portal installation. |
-| `-ForceClose` | Allow Windows to close Company Portal during deployment. |
-| `-Channel` | `All`, `Retail`, `RP`, `WIS` or `WIF`. Defaults to `All` for downloads and `Retail` for unattended deployment. |
-| `-Architecture` | `x64`, `x86`, `arm64` or `All`. Defaults to `x64` for downloads and the native architecture for unattended deployment. `All` is for downloads only. |
-| `-Version` | `Latest` or an exact four part package version found in the scan. |
-| `-Market` | Two letter Microsoft Store market. Defaults to `NL`. |
-| `-OSVersion` | Override the four part Windows version used in Store queries. Defaults to the local Windows build and revision. |
-| `-DownloadMethod` | `HttpClient` (default) or `Curl`. |
-| `-DownloadTimeoutSec` | Maximum duration per package transfer attempt. Defaults to 900 seconds. Valid range: 30 to 3600. |
-| `-CheckOnly` | Scan and validate local files without downloading or installing. |
-| `-Force` | Download files again instead of reusing verified local files. |
-| `-AllowPartialScan` | Permit selection from an incomplete Store scan. A newer version might have been missed. |
-| `-Verbose` | Display additional troubleshooting information. |
+| `-Market NL` | Select the product market. NL is the default. |
+| `-Channel Retail` | Retail is the only channel in this version. |
+| `-Architecture x64` | Target x64, x86 or arm64. The default is the native architecture. |
+| `-OSVersion 10.0.26300.10185` | Override the target Windows version for package discovery. |
+| `-CurrentOSOnly` | Omit the extra Windows 11 build 22631 acquisition for newer targets. |
+| `-RequireComplete` | Stop if a configured lookup is incomplete. Otherwise, failures are reported as warnings. |
+| `-DownloadMethod Auto` | Try Windows curl.exe when available and then HttpClient on transfer failure. Curl or HttpClient can be selected individually. |
+| `-HttpsOnly` | Allow HTTPS delivery only and disable WinGet fallback. |
+| `-Force` | Transfer the package again even when a verified copy exists. |
+| `-SecurityInfo` | Report local PowerShell settings and script zone. No policy changes are made. |
 
-## Exit codes
+## Why the versions can differ
 
-| Exit code | Meaning |
-| --- | --- |
-| `0` | Success, including when deployment is skipped because the same or a newer version is already installed, or when update mode finds no existing installation. |
-| `1` | An error occurred during scanning, downloading, validation or deployment. |
-| `10` | Check mode found a missing or invalid package or dependency file. |
+The Microsoft Store product catalog, Store file service (SFS) and Windows Update (FE3) can report different builds. On 12 December 2026 a Dutch x64 Retail scan returned 11.2.2115.0 for FE3 acquisition on Windows builds 26300 and 22631. FE3 update, SFS and the catalog returned 11.2.2044.0. This was the result of that scan. It does not establish a global latest build or the cause of the difference.
 
-Unattended mode also returns a PowerShell object with properties such as `Version`, `FilePath`, `Verified`, `DependencyStatus`, `DependencyPaths`, `InstallStatus`, `Deployment` and `ScanComplete`.
+The script keeps the 1.1.0 acquisition request and transfer logic. Version 7 adds the window and restores exact selection and deployment. The older third party index, manual package import and Insider channels are excluded from this Store Retail workflow.
 
-## How the resolver works
+Direct transfers check Microsoft delivery hosts, file digests, package name, publisher ID, version, architecture and Windows minimum version. HTTPS is attempted first. Only an HTTP address explicitly supplied by Microsoft can be used as a fallback, and only with a SHA256 obtained through Microsoft HTTPS metadata. Files are verified before being moved into place. A failed transfer can use WinGet's msstore source only when the exact target can be checked against the catalog SHA256. The script does not automatically accept WinGet agreements.
 
-The script uses the Microsoft Store product ID `9WZDNCRFJ3PZ` and the package family `Microsoft.CompanyPortal_8wekyb3d8bbwe`.
+## Test coverage
 
-It checks nine date offsets for each selected Store channel and architecture profile. A scan across all four channels for a single architecture performs 36 probes. A scan across all channels and all three architecture profiles performs 108 probes.
+The installer is not bundled. Only CompanyPortalDownloader.ps1 is needed to run the tool. The following optional tests run beside it.
 
-The returned metadata is used to select the highest observed package version. When several candidates share that version, the resolver prefers a bundle. It resolves fresh CDN URLs before downloading, retries failed transfers and validates the file digest, package identity, publisher, version and architecture before saving the package under its final filename.
-
-```mermaid
-flowchart TD
-    A[Microsoft Store catalog] --> B[Windows Update metadata]
-    B --> C[Select Company Portal version]
-    C --> D[Resolve Microsoft CDN URL]
-    D --> E[Download and validate package]
-    E --> F{Dependencies requested?}
-    F -->|Yes| G[Read manifests and resolve frameworks]
-    G --> H[Download and validate dependencies]
-    F -->|No| I[Download complete]
-    H --> J{Install or update requested?}
-    J -->|No| I
-    J -->|Yes| K[Check installed app and frameworks]
-    K --> L[Install, update or skip]
+```powershell
+.\Test-CompanyPortalTransfer.ps1
+.\Test-PortalDeployment.ps1
+.\Test-PortalWindow.ps1
 ```
 
-## Important information
+The window test loads the WPF template when run under Windows STA and simulates the controls and Store requests. These additional tests require the original Microsoft bundles, supplied separately.
 
-* `Latest` means the highest version found within the selected channels, market, Windows version and architecture profiles. It is not a guarantee of the latest version available globally.
-* `All` includes Insider channels and may return prerelease versions. Use `Retail` for production deployments.
-* `-Architecture All` scans three architecture profiles but selects one application package, preferably a bundle. It does not download three separate application packages.
-* A failed Store probe stops package selection by default. Use `-AllowPartialScan` only if you accept an incomplete scan.
-* The script discovers static `PackageDependency` entries from the manifests. Dynamic runtime dependencies are not resolved.
-* The file validation checks Microsoft metadata and manifest identity. It is not a separate Authenticode signature validation or an offline Store license download.
-* The Microsoft Store service endpoints used by the resolver are not a supported public API contract. Microsoft may change their behavior or availability.
-* No scheduled task or automatic recurring update mechanism is created. Run the script again to check for and install a newer version.
+```powershell
+$files = @{ Bundle2044 = 'C:\Test\2044.appxbundle'; Bundle2115 = 'C:\Test\2115.appxbundle' }
+.\Test-LatestCompanyPortal.ps1 @files
+.\Test-PortalVersionChoice.ps1 @files
+.\Test-PortalWindow.ps1 @files
+.\Test-CompanyPortalDependencies.ps1 -App .\CompanyPortalDownloader.ps1 -Bundle2115 $files.Bundle2115
+```
 
-## Testing status
-
-The script has undergone structural and UI XML checks. Windows runtime testing, live Microsoft Store downloads, dependency deployment and download speed comparisons have not yet been verified. Test the script on a nonproduction device before using it for production deployment.
-
-## Credits
-
-The original Store SOAP request templates are retained from the supplied reliable resolver. The script credits [MattiasC85's OSD scripts](https://github.com/MattiasC85/Scripts/tree/master/OSD) as their original source.
-
-Microsoft documentation: [Add-AppxPackage](https://learn.microsoft.com/powershell/module/appx/add-appxpackage).
+Local validation used PowerShell 7.4.19 on Linux. It included 69 offline checks with simulated Store responses, deployment and window controls, plus seven local HTTP transfer checks. Native WPF rendering, actual Windows installation and a live CDN download remain unverified. In this environment the catalog was reachable but FE3 and SFS returned HTTP 503.
